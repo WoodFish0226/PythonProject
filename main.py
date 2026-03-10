@@ -1,11 +1,10 @@
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 import logging
 import threading
 from fastapi import FastAPI, Request
-from fastapi.dependencies.utils import request_body_to_args
-
-from server_management import check_server_status
+import asyncio
+from server_management import check_server_status, server_start
 from dotenv import load_dotenv
 import os
 import uvicorn
@@ -14,12 +13,13 @@ Minecraft_Log = r"C:\Users\yuhao\Documents\server\server.log"
 "hey Alexy, look here look here look here look here look here look here look here look here look here look here look here"
 "replace the path in the Log variable above to the \"latest_log\" in your minecraft server"
 
-
 GUILD_ID = "1462632241585979394"
-LOG_CHANNEL_ID = "1462636342881161237"
+LOG_CHANNEL_ID = 1462636342881161237
+MAIN_CHANNEL_ID = 1462632242328240190
+
 load_dotenv()
 token = os.getenv('DISCORD_TOKEN')
-ServerIsOn = False
+server_starting = False
 handler = logging.FileHandler(filename='discord.log', encoding='utf-8', mode='w')
 intents = discord.Intents.default()
 intents.message_content = True
@@ -27,6 +27,18 @@ intents.members = True  # REQUIRED
 
 bot = commands.Bot(command_prefix='!', intents=intents)
 
+
+app = FastAPI()
+
+
+@tasks.loop(minutes=5.0)
+async def looping():
+    print("Hello World")
+
+@bot.event
+async def on_ready():
+    print(f"Logged in as {bot.user}")
+    looping.start()
 
 def read_log():
     with open(Minecraft_Log, "r", encoding="utf-8") as f:
@@ -56,13 +68,37 @@ async def dm(ctx, user: discord.User, *, msg):
     except discord.Forbidden:
         await ctx.send("I can't DM that user.")
 
+
+@bot.command()
+async def start_server(ctx):
+    global server_starting
+    if check_server_status() or server_starting:
+        await ctx.send("The server is already started")
+        return
+
+    server_start()
+
+    server_starting = True
+
+    await ctx.send("Starting server")
+
+
+
 @bot.command()
 async def check_status(ctx): # renamed LaunchCheck to check_status for python conventions
+    global server_starting
     status = check_server_status()
     if status:
-        await ctx.send("🟩 The server is on")
+        server_starting = False
+        message = "🟩 The server is on "
+        if status.players.sample is not None:
+            message += "\nPlayers online:"
+            for player in status.players.sample:
+                message += "\n" + player.name
+        await ctx.send(message)
     else:
         await ctx.send("🟥 The server is off, or there was a problem connecting to it") # changed the messages
+
 
 @bot.command()
 async def UserSpeaker(member):
@@ -72,13 +108,27 @@ async def UserSpeaker(member):
 async def hello(ctx):
     await ctx.send(f"Hello {ctx.author.mention}!")
 
-app = FastAPI()
 
 
 @app.post("/log_message")
 async def send_log_message(request: Request):
-    body = request.get("message")
-    await bot.get_guild(GUILD_ID).get_channel(LOG_CHANNEL_ID).send(body)
+    try:
+        payload = await request.json()
+        body = payload.get("data", "")
+        channel = bot.get_channel(LOG_CHANNEL_ID)
+        asyncio.run_coroutine_threadsafe(channel.send(body), bot.loop)
+    except Exception as e:
+        print(e)
+
+
+@app.post("/send_ip/{ip}")
+async def send_ip(ip):
+    try:
+        channel = bot.get_channel(MAIN_CHANNEL_ID)
+        asyncio.run_coroutine_threadsafe(channel.send(ip), bot.loop)
+    except Exception as e:
+        print(e)
+
 
 # text = read_log()
 
@@ -89,4 +139,4 @@ def run_bot():
 if __name__ == "__main__":
     bot_thread = threading.Thread(target=run_bot)
     bot_thread.start()
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))
